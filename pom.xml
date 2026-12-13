@@ -233,7 +233,7 @@
             <plugin>
                 <groupId>org.apache.felix</groupId>
                 <artifactId>maven-bundle-plugin</artifactId>
-                <version>6.0.2</version>
+                <version>6.2.0</version>
                 <extensions>true</extensions>
                 <configuration>
                     <manifestLocation>${project.build.directory}/META-INF</manifestLocation>
@@ -377,8 +377,7 @@
         <maven.compiler.release>21</maven.compiler.release>
         <surefire.version>3.7.0</surefire.version>
         <jetty.version>12.1.16</jetty.version>
-        <slf4j.version>2.0.17</slf4j.version>
+        <slf4j.version>2.0.20</slf4j.version>
         <log4j.version>2.26.1</log4j.version>
     </properties>
 </project>
-
