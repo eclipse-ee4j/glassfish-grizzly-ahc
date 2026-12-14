@@ -16,6 +16,23 @@
 package com.ning.http.client.providers.grizzly;
 
 
+import com.ning.http.client.AsyncHandler;
+import com.ning.http.client.AsyncHttpClient;
+import com.ning.http.client.AsyncHttpClientConfig;
+import com.ning.http.client.AsyncHttpProvider;
+import com.ning.http.client.ListenableFuture;
+import com.ning.http.client.Request;
+import com.ning.http.client.SSLEngineFactory;
+
+import java.io.IOException;
+import java.security.SecureRandom;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+
+import javax.net.ssl.SSLContext;
+
 import org.glassfish.grizzly.CompletionHandler;
 import org.glassfish.grizzly.Connection;
 import org.glassfish.grizzly.WriteResult;
@@ -39,28 +56,13 @@ import org.glassfish.grizzly.strategies.WorkerThreadIOStrategy;
 import org.glassfish.grizzly.threadpool.ThreadPoolConfig;
 import org.glassfish.grizzly.utils.DelayedExecutor;
 import org.glassfish.grizzly.utils.IdleTimeoutFilter;
-import org.glassfish.grizzly.websockets.WebSocketFilter;
+import org.glassfish.grizzly.websockets.WebSocketClientFilter;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import com.ning.http.client.AsyncHandler;
-import com.ning.http.client.AsyncHttpClient;
-import com.ning.http.client.AsyncHttpClientConfig;
-import com.ning.http.client.AsyncHttpProvider;
-import com.ning.http.client.ListenableFuture;
-import com.ning.http.client.Request;
-import com.ning.http.client.SSLEngineFactory;
-import javax.net.ssl.SSLContext;
-
-import java.io.IOException;
-import java.security.SecureRandom;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
-import org.glassfish.grizzly.websockets.WebSocketClientFilter;
-
-import static com.ning.http.client.providers.grizzly.GrizzlyAsyncHttpProviderConfig.Property.*;
+import static com.ning.http.client.providers.grizzly.GrizzlyAsyncHttpProviderConfig.Property.DECOMPRESS_RESPONSE;
+import static com.ning.http.client.providers.grizzly.GrizzlyAsyncHttpProviderConfig.Property.MAX_HTTP_PACKET_HEADER_SIZE;
+import static com.ning.http.client.providers.grizzly.GrizzlyAsyncHttpProviderConfig.Property.TRANSPORT_CUSTOMIZER;
 
 /**
  * A Grizzly 2.0-based implementation of {@link AsyncHttpProvider}.
@@ -71,7 +73,7 @@ import static com.ning.http.client.providers.grizzly.GrizzlyAsyncHttpProviderCon
 public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
 
     private final static Logger LOGGER = LoggerFactory.getLogger(GrizzlyAsyncHttpProvider.class);
-    
+
     private final TCPNIOTransport clientTransport;
     private final AsyncHttpClientConfig clientConfig;
     private final GrizzlyAsyncHttpProviderConfig providerConfig;
@@ -80,7 +82,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
     DelayedExecutor.Resolver<Connection> resolver;
     private DelayedExecutor timeoutExecutor;
 
-    
+
 
     // ------------------------------------------------------------ Constructors
 
@@ -111,7 +113,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
     ConnectionManager getConnectionManager() {
         return connectionManager;
     }
-        
+
     // ------------------------------------------ Methods from AsyncHttpProvider
 
 
@@ -127,7 +129,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
 
         final GrizzlyResponseFuture<T> future =
                 new GrizzlyResponseFuture<T>(asyncHandler);
-        
+
         final CompletionHandler<Connection> connectHandler =
                 new CompletionHandler<Connection>() {
             @Override
@@ -147,7 +149,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
                             HttpTransactionContext.startTransaction(c,
                             GrizzlyAsyncHttpProvider.this, request,
                             future);
-                    
+
                     if (future.setHttpTransactionCtx(tx)) {
                         execute(tx);
                     } else {
@@ -256,12 +258,12 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
                         @Override
                         public long getTimeout(final FilterChainContext ctx) {
                             final Connection connection = ctx.getConnection();
-                            
+
                             if (connectionManager.isReadyInPool(connection)) {
                                 // if the connection is in pool - let ConnectionManager take care of its life cycle
                                 return IdleTimeoutFilter.FOREVER;
                             }
-                            
+
                             final HttpTransactionContext context
                                     = HttpTransactionContext.currentTransaction(connection);
                             if (context != null) {
@@ -279,6 +281,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
             final IdleTimeoutFilter timeoutFilter = new IdleTimeoutFilter(timeoutExecutor,
                     timeoutResolver,
                     new IdleTimeoutFilter.TimeoutHandler() {
+                        @Override
                         public void onTimeout(Connection connection) {
                             timeout(connection);
                         }
@@ -293,11 +296,11 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
                         providerConfig.getSslEngineFactory() != null
                                 ? providerConfig.getSslEngineFactory()
                                 : new SSLEngineFactory.DefaultSSLEngineFactory(clientConfig));
-        
+
         final SwitchingSSLFilter sslFilter =
                 new SwitchingSSLFilter(configurator, defaultSecState);
         fcb.add(sslFilter);
-        
+
         final AhcEventFilter eventFilter = new
                 AhcEventFilter(this,
                         (Integer) providerConfig.getProperty(MAX_HTTP_PACKET_HEADER_SIZE));
@@ -308,14 +311,14 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
                 eventFilter.removeContentEncoding(encoding);
             }
         }
-        
+
         if ((Boolean) providerConfig.getProperty(DECOMPRESS_RESPONSE)) {
             eventFilter.addContentEncoding(
                     new GZipContentEncoding(512,
                             512,
                             new ClientEncodingFilter()));
         }
-        
+
         fcb.add(eventFilter);
         fcb.add(clientFilter);
         clientTransport.getAsyncQueueIO().getWriter()
@@ -324,14 +327,14 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
         // By default, the hard limit is set to unlimited.
         clientTransport.getAsyncQueueIO().getWriter()
                        .setPendingBytesHardLimitMultiplier(Integer.MAX_VALUE);
-        
+
         clientTransport.setNIOChannelDistributor(
                 new RoundRobinConnectionDistributor(clientTransport, false, false));
-        
+
         final int kernelThreadsCount =
                 clientConfig.getIoThreadMultiplier() *
                 Runtime.getRuntime().availableProcessors();
-        
+
         clientTransport.setSelectorRunnersCount(kernelThreadsCount);
         clientTransport.setKernelThreadPoolConfig(
                 ThreadPoolConfig.defaultConfig()
@@ -341,7 +344,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
 //                .setPoolName(discoverTestName("grizzly-ahc-kernel")) // uncomment for tests to track down the leaked threads
         );
 
-        
+
         final TransportCustomizer customizer = (TransportCustomizer)
                 providerConfig.getProperty(TRANSPORT_CUSTOMIZER);
         if (customizer != null) {
@@ -350,7 +353,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
             doDefaultTransportConfig();
         }
         fcb.add(new WebSocketClientFilter());
-        
+
         clientTransport.setProcessor(fcb.build());
 
     }
@@ -364,8 +367,8 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
         final long timeOut = request.getRequestTimeout() > 0
                 ? request.getRequestTimeout()
                 : clientConfig.getRequestTimeout();
-        
-        
+
+
         if (timeOut > 0) {
             if (resolver != null) {
                 resolver.setTimeoutMillis(c,
@@ -377,29 +380,6 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
 
     // --------------------------------------------------------- Private Methods
 
-
-    private static boolean configSendFileSupport() {
-
-        return !((System.getProperty("os.name").equalsIgnoreCase("linux")
-                && !linuxSendFileSupported())
-                || System.getProperty("os.name").equalsIgnoreCase("HP-UX"));
-    }
-
-
-    private static boolean linuxSendFileSupported() {
-        final String version = System.getProperty("java.version");
-        if (version.startsWith("1.6")) {
-            int idx = version.indexOf('_');
-            if (idx == -1) {
-                return false;
-            }
-            final int patchRev = Integer.parseInt(version.substring(idx + 1));
-            return (patchRev >= 18);
-        } else {
-            return version.startsWith("1.7") || version.startsWith("1.8");
-        }
-    }
-    
     private void doDefaultTransportConfig() {
         final ExecutorService service = clientConfig.executorService();
         if (service != null) {
@@ -415,17 +395,21 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
             final GrizzlyResponseFuture<T> future) {
         return new CompletionHandler<WriteResult>() {
 
+            @Override
             public void cancelled() {
                 future.cancel(true);
             }
 
+            @Override
             public void failed(Throwable throwable) {
                 future.abort(throwable);
             }
 
+            @Override
             public void completed(WriteResult result) {
             }
 
+            @Override
             public void updated(WriteResult result) {
                 // no-op
             }
@@ -440,7 +424,7 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
         if (tx != null) {
             tx.abort(te);
         }
-        
+
         c.closeWithReason(new IOException("Timeout exceeded", te));
     }
 
@@ -450,11 +434,13 @@ public class GrizzlyAsyncHttpProvider implements AsyncHttpProvider {
         // ----------------------------------------- Methods from EncodingFilter
 
 
+        @Override
         public boolean applyEncoding(HttpHeader httpPacket) {
             return false;
         }
 
 
+        @Override
         public boolean applyDecoding(HttpHeader httpPacket) {
 
             final HttpResponsePacket httpResponse = (HttpResponsePacket) httpPacket;

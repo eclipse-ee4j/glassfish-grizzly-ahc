@@ -39,19 +39,18 @@ public class GrizzlyPutLargeFileTest extends PutLargeFileTest {
 
     @Test
     public void testPutLargeFileHardLimit() throws Exception {
-        final long repeats = (LARGE_BYTES_SIZE / TEST_BYTES.length) + 1;
+        final long repeats = (LARGE_BYTES_SIZE * 20 / TEST_BYTES.length) + 1;
         largeFile = createTempFile(TEST_BYTES, (int) repeats);
         final int timeout = (int) (largeFile.length() / 1000);
         final AsyncHttpClientConfig config = new AsyncHttpClientConfig.Builder().setConnectTimeout(timeout)
-                                                                                .setAsyncHttpClientProviderConfig(
-                                                                                        getHardLimitProviderConfig())
-                                                                                .build();
+            .setAsyncHttpClientProviderConfig(getHardLimitProviderConfig())
+            .build();
         try (AsyncHttpClient client = getAsyncHttpClient(config)) {
             AsyncHttpClient.BoundRequestBuilder rb = client.preparePut(getTargetUrl());
             rb.setBody(largeFile);
             try {
                 final Response response = rb.execute().get();
-                Assert.assertTrue(response.getStatusCode() != 200);
+                Assert.assertEquals(response.getStatusCode(), 431);
             } catch (InterruptedException e) {
                 throw new RuntimeException(e);
             } catch (ExecutionException ignored) {
@@ -64,7 +63,7 @@ public class GrizzlyPutLargeFileTest extends PutLargeFileTest {
         final GrizzlyAsyncHttpProviderConfig config = new GrizzlyAsyncHttpProviderConfig();
         config.addProperty(TRANSPORT_CUSTOMIZER, (TransportCustomizer) (transport, builder) -> {
             transport.getAsyncQueueIO().getWriter().setMaxPendingBytesPerConnection(TEST_BYTES.length);
-            transport.getAsyncQueueIO().getWriter().setPendingBytesHardLimitMultiplier(1);
+            transport.getAsyncQueueIO().getWriter().setPendingBytesHardLimitMultiplier(4);
         });
         return config;
     }
