@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025 Contributors to the Eclipse Foundation.
+ * Copyright (c) 2025, 2026 Contributors to the Eclipse Foundation.
  * Copyright (c) 2017, 2018 Oracle and/or its affiliates. All rights reserved.
  * Copyright (c) 2015 AsyncHttpClient Project. All rights reserved.
  *
@@ -34,12 +34,10 @@ import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import org.eclipse.jetty.http.HttpFields;
 import org.eclipse.jetty.http.HttpHeader;
 import org.eclipse.jetty.http.HttpMethod;
 import org.eclipse.jetty.http.HttpStatus;
 import org.eclipse.jetty.http.HttpVersion;
-import org.eclipse.jetty.io.Content;
 import org.eclipse.jetty.server.Handler;
 import org.eclipse.jetty.server.HttpConfiguration;
 import org.eclipse.jetty.server.HttpConnectionFactory;
@@ -47,15 +45,31 @@ import org.eclipse.jetty.server.SecureRequestCustomizer;
 import org.eclipse.jetty.server.Server;
 import org.eclipse.jetty.server.ServerConnector;
 import org.eclipse.jetty.server.SslConnectionFactory;
+import org.eclipse.jetty.util.BufferUtil;
 import org.eclipse.jetty.util.Callback;
 import org.eclipse.jetty.util.ssl.SslContextFactory;
 import org.testng.Assert;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public abstract class NtlmHttpProxyToHttpsTest extends AbstractBasicTest {
+  private static final String NTLM_TYPE1_MSG = "NTLM TlRMTVNTUAABAAAAAYIIogAAAAAoAAAAAAAAACgAAAAFASgKAAAADw==";
+  private static final String NTLM_TYPE2_MSG = "NTLM TlRMTVNTUAACAAAAAAAAACgAAAABggAAU3J2Tm9uY2UAAAAAAAAAAA==";
+  private static final String NTLM_TYPE3_MSG = "NTLM TlRMTVNTUAADAAAAGAAYAEgAAAAYABgAYAAAABQAFAB4AAAADAAMAIwAAAASABIAmAAAAAAAAACqAAAAAYIAAgUBKAoAAAAPrYfKbe/jRoW5xDxHeoxC1gBmfWiS5+iX4OAN4xBKG/IFPwfH3agtPEia6YnhsADTVQBSAFMAQQAtAE0ASQBOAE8AUgBaAGEAcABoAG8AZABMAGkAZwBoAHQAQwBpAHQAeQA=";
+
+  // NTLM handshake progress of the proxy, reset before each test method.
+  private final AtomicInteger state = new AtomicInteger(1);
+  private final AtomicBoolean authComplete = new AtomicBoolean(false);
+
   private Server server2;
+
+  @BeforeMethod(alwaysRun = true)
+  public void resetProxyState() {
+    state.set(1);
+    authComplete.set(false);
+  }
 
   @AfterClass(alwaysRun = true)
   public void tearDownGlobal() throws Exception {
@@ -125,57 +139,53 @@ public abstract class NtlmHttpProxyToHttpsTest extends AbstractBasicTest {
   @Override
   public Handler.Abstract configureHandler() throws Exception {
     return new org.eclipse.jetty.server.handler.ConnectHandler(new EchoHandler()) {
-      AtomicInteger state = new AtomicInteger(1);
-      AtomicBoolean authComplete = new AtomicBoolean(false);
       @Override
       public boolean handle(org.eclipse.jetty.server.Request request, org.eclipse.jetty.server.Response response,
                             Callback callback) throws Exception {
-        final HttpFields requestHeaders = request.getHeaders();
-        final HttpFields.Mutable responseHeaders = response.getHeaders();
-        final String authorization = requestHeaders.get(HttpHeader.PROXY_AUTHORIZATION);
+        if (authComplete.get() && HttpMethod.GET.is(request.getMethod())) {
+          // The NTLM handshake is done: let the wrapped EchoHandler answer and complete the callback.
+          return super.handle(request, response, callback);
+        }
 
-        boolean asExpected = false;
+        final String authorization = request.getHeaders().get(HttpHeader.PROXY_AUTHORIZATION);
 
         switch (state.getAndIncrement()) {
 
           case 1:
-            if (authorization.equals("NTLM TlRMTVNTUAABAAAAAYIIogAAAAAoAAAAAAAAACgAAAAFASgKAAAADw==")) {
-                response.setStatus(HttpStatus.PROXY_AUTHENTICATION_REQUIRED_407);
-                responseHeaders.put(HttpHeader.PROXY_AUTHENTICATE,
-                                    "NTLM TlRMTVNTUAACAAAAAAAAACgAAAABggAAU3J2Tm9uY2UAAAAAAAAAAA==");
-              asExpected = true;
-
+            if (NTLM_TYPE1_MSG.equals(authorization)) {
+              response.getHeaders().put(HttpHeader.PROXY_AUTHENTICATE, NTLM_TYPE2_MSG);
+              sendEmptyResponse(response, callback, HttpStatus.PROXY_AUTHENTICATION_REQUIRED_407);
+              return true;
             }
             break;
 
           case 2:
-            if (authorization
-                    .equals("NTLM TlRMTVNTUAADAAAAGAAYAEgAAAAYABgAYAAAABQAFAB4AAAADAAMAIwAAAASABIAmAAAAAAAAACqAAAAAYIAAgUBKAoAAAAPrYfKbe/jRoW5xDxHeoxC1gBmfWiS5+iX4OAN4xBKG/IFPwfH3agtPEia6YnhsADTVQBSAFMAQQAtAE0ASQBOAE8AUgBaAGEAcABoAG8AZABMAGkAZwBoAHQAQwBpAHQAeQA=")) {
-              response.setStatus(HttpStatus.OK_200);
+            if (HttpMethod.CONNECT.is(request.getMethod()) && NTLM_TYPE3_MSG.equals(authorization)) {
+              authComplete.set(true);
+              // From here ConnectHandler owns the response and the callback and completes them
+              // asynchronously (200 once the tunnel is up, or an error), so don't touch them.
               super.handleConnect(request, response, callback,
                                   request.getHttpURI().getHost() + ":" + request.getHttpURI().getPort());
-              asExpected = true;
-              authComplete.getAndSet(true);
+              return true;
             }
             break;
           default:
         }
 
-        if (!asExpected) {
-          response.setStatus(HttpStatus.FORBIDDEN_403);
-        }
-        if (authComplete.get() && HttpMethod.GET.is(request.getMethod())) {
-          super.handle(request, response, callback);
-        }
-        responseHeaders.put(HttpHeader.CONTENT_LENGTH, 0L);
-        Content.Sink.asOutputStream(response).flush();
-        Content.Sink.asOutputStream(response).close();
-        if (!authComplete.get()) {
-          callback.succeeded();
-        }
+        sendEmptyResponse(response, callback, HttpStatus.FORBIDDEN_403);
         return true;
       }
     };
+  }
+
+  /**
+   * Sends an empty response and completes the callback with the same single write,
+   * so the connection stays usable for the next step of the NTLM handshake.
+   */
+  private static void sendEmptyResponse(org.eclipse.jetty.server.Response response, Callback callback, int status) {
+    response.setStatus(status);
+    response.getHeaders().put(HttpHeader.CONTENT_LENGTH, 0L);
+    response.write(true, BufferUtil.EMPTY_BUFFER, callback);
   }
 
   @Test
